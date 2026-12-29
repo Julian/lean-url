@@ -1,0 +1,42 @@
+build_cmd = "lake build url-bench"
+owned_prefixes = ["lp_url_"]
+
+[objectives]
+rope_percent = 1.0
+max_regression_percent = 2.0
+layout_floor_percent = 3.0
+blocks = 16
+
+[[benchmarks]]
+id = "whatwg-parse"
+command = ".lake/build/bin/url-bench whatwg-parse {input}"
+scales = ["5000", "10000", "20000", "40000"]
+
+[[benchmarks]]
+id = "whatwg-parse-long"
+command = ".lake/build/bin/url-bench whatwg-parse-long {input}"
+scales = ["2000", "4000", "8000", "16000"]
+
+[[benchmarks]]
+id = "whatwg-join"
+command = ".lake/build/bin/url-bench whatwg-join {input}"
+scales = ["5000", "10000", "20000", "40000"]
+
+[[benchmarks]]
+id = "rfc3986-resolve"
+command = ".lake/build/bin/url-bench rfc3986-resolve {input}"
+scales = ["5000", "10000", "20000", "40000"]
+
+[[benchmarks]]
+id = "rfc3986-normalize"
+command = ".lake/build/bin/url-bench rfc3986-normalize {input}"
+scales = ["5000", "10000", "20000", "40000"]
+
+[[benchmarks]]
+id = "percent-decode"
+command = ".lake/build/bin/url-bench percent-decode {input}"
+scales = ["10000", "20000", "40000", "80000"]
+
+[[verify]]
+name = "unit-tests"
+command = "lake -Kwfail=true test"

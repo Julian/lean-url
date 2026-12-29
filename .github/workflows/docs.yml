@@ -1,0 +1,64 @@
+name: Docs
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    name: Build Verso Manual
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build Verso documentation package
+        uses: leanprover/lean-action@v1.8.0
+        with:
+          lake-package-directory: docs
+          use-github-cache: true
+          build: true
+          build-args: "url-manual"
+          test: false
+
+      - name: Render HTML manual
+        working-directory: docs
+        run: |
+          lake exe url-manual --output _out
+          test -f _out/html-multi/index.html
+
+      - name: Upload GitHub Pages artifact
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v5.0.1
+        with:
+          path: docs/_out/html-multi
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: [build]
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write # for deploying documentation to GitHub Pages
+      id-token: write # for GitHub Pages OIDC deployment verification
+    steps:
+      - name: Deploy GitHub Pages site
+        id: deployment
+        uses: actions/deploy-pages@v5.0.1

@@ -1,0 +1,19 @@
+name = "url-docs"
+version = "0.1.0"
+reservoir = false
+
+[[require]]
+name = "url"
+path = ".."
+
+[[require]]
+name = "verso"
+git = "https://github.com/leanprover/verso.git"
+rev = "v4.38.0-rc2"
+
+[[lean_lib]]
+name = "UrlManual"
+
+[[lean_exe]]
+name = "url-manual"
+root = "Main"

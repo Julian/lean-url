@@ -1,0 +1,207 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v[0-9][0-9][0-9][0-9].[0-9][0-9].*"
+      - "[0-9][0-9][0-9][0-9].[0-9][0-9].*"
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref_type != 'tag' }}
+
+jobs:
+  build:
+    name: Build & Test (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate release tag and platform settings
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_TYPE" = "tag" ]; then
+            if [[ ! "$REF_NAME" =~ ^v?[0-9]{4}\.(0[1-9]|1[0-2])\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::Release tag '$REF_NAME' must match YYYY.MM.PATCH (with optional leading 'v')."
+              exit 1
+            fi
+          fi
+          if [ "${RUNNER_OS:-}" = "macOS" ]; then
+            echo 'MACOSX_DEPLOYMENT_TARGET=15.0' >> "$GITHUB_ENV"
+          fi
+
+      - name: Verify root and docs toolchains match
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! cmp -s lean-toolchain docs/lean-toolchain; then
+            echo "ERROR: lean-toolchain and docs/lean-toolchain differ!"
+            diff -u lean-toolchain docs/lean-toolchain || true
+            exit 1
+          fi
+
+      - name: Build and test with Lean
+        uses: leanprover/lean-action@v1.8.0
+        with:
+          use-github-cache: ${{ github.ref_type != 'tag' }}
+          build: true
+          build-args: "-R -Kwfail=true Url ProofTests url-test url-bench"
+          test: true
+          test-args: "-Kwfail=true"
+
+      - name: Replay compiled proofs with leanchecker
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "$tmpdir"' EXIT
+          lake env leanexport Url > "$tmpdir/url.ndjson"
+          lake env leanchecker --from-export "$tmpdir/url.ndjson"
+          lake env leanexport Url.RFC3986 > "$tmpdir/url-rfc3986.ndjson"
+          lake env leanchecker --from-export "$tmpdir/url-rfc3986.ndjson"
+          lake env leanexport ProofTests > "$tmpdir/prooftests.ndjson"
+          lake env leanchecker --from-export "$tmpdir/prooftests.ndjson"
+          lake env leanexport ModuleProofTests > "$tmpdir/module-prooftests.ndjson"
+          lake env leanchecker --from-export "$tmpdir/module-prooftests.ndjson"
+
+      - name: Smoke test benchmark driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          .lake/build/bin/url-bench whatwg-parse 100
+          .lake/build/bin/url-bench whatwg-parse-long 100
+          .lake/build/bin/url-bench whatwg-join 100
+          .lake/build/bin/url-bench rfc3986-resolve 100
+          .lake/build/bin/url-bench rfc3986-normalize 100
+          .lake/build/bin/url-bench percent-decode 100
+
+  prek:
+    name: pre-commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run pre-commit hooks
+        uses: j178/prek-action@v3.1.3
+
+  zizmor:
+    name: zizmor
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run zizmor
+        uses: zizmorcore/zizmor-action@v0.10.0
+        with:
+          version: "1.34.0"
+          advanced-security: false
+          annotations: true
+          persona: pedantic
+          strict-collection: true
+
+  actions-lock:
+    name: actions-lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify actions lockfile
+        uses: github/gh-actions-lock@verify/v0.5.1
+
+  release:
+    name: Release
+    needs: [build, prek, zizmor, actions-lock]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: release
+      url: https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}
+    permissions:
+      contents: write # for creating GitHub releases
+      id-token: write # for artifact attestations (Sigstore OIDC)
+      attestations: write # for persisting GitHub artifact attestations
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Package verified source archive and SHA256SUMS
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$TAG" =~ ^v?[0-9]{4}\.(0[1-9]|1[0-2])\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Release tag '$TAG' must match YYYY.MM.PATCH (with optional leading 'v')."
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          stem="lean-url-${VERSION}"
+          archive="dist/${stem}.tar.xz"
+          rm -rf dist
+          mkdir -p dist
+          git archive --format=tar --prefix="${stem}/" HEAD | xz -9 > "$archive"
+          (cd dist && LC_ALL=C sha256sum "${stem}.tar.xz" > SHA256SUMS)
+          ls -lh dist
+          cat dist/SHA256SUMS
+
+      - name: Attest release archive provenance
+        uses: actions/attest@v4.2.2
+        with:
+          subject-path: dist/*
+
+      - name: Create GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/lean-url-*.tar.xz dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --generate-notes
